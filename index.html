@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pink Ball Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: linear-gradient(135deg, #ffeef8 0%, #ffe0f0 50%, #ffd0e6 100%);
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .canvas-container {
+            position: relative;
+            background: rgba(255, 182, 193, 0.1);
+            height: calc(100vh - 100px);
+            width: 100vw;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            touch-action: none;
+            cursor: grab;
+        }
+
+        canvas:active {
+            cursor: grabbing;
+        }
+
+        .controls {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            height: 100px;
+            padding: 20px;
+            background: rgba(255, 255, 255, 0.95);
+            backdrop-filter: blur(15px);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 15px;
+            box-shadow: 0 -4px 20px rgba(255, 182, 193, 0.3);
+            border-top: 2px solid rgba(255, 182, 193, 0.2);
+            z-index: 10;
+        }
+
+        .btn {
+            padding: 18px 36px;
+            border: none;
+            color: white;
+            border-radius: 50px;
+            cursor: pointer;
+            font-size: 18px;
+            font-weight: 600;
+            transition: all 0.3s ease;
+            touch-action: manipulation;
+            min-width: 120px;
+        }
+
+        .btn-add {
+            background: linear-gradient(145deg, #ff69b4, #ff1493);
+            box-shadow: 0 6px 20px rgba(255, 20, 147, 0.3);
+            min-width: 140px;
+        }
+
+        .btn-reset {
+            background: linear-gradient(145deg, #ff8fab, #ff6b9d);
+            box-shadow: 0 6px 20px rgba(255, 107, 157, 0.3);
+        }
+
+        .btn:hover {
+            transform: translateY(-3px) scale(1.05);
+        }
+
+        .btn:active {
+            transform: translateY(0) scale(0.95);
+        }
+
+        .info {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            font-size: 13px;
+            color: rgba(255,255,255,0.9);
+            background: rgba(0,0,0,0.3);
+            padding: 8px 16px;
+            border-radius: 20px;
+            backdrop-filter: blur(10px);
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    <div class="canvas-container">
+        <canvas id="gameCanvas"></canvas>
+    </div>
+    
+    <div class="controls">
+        <button class="btn btn-add" id="addBtn">Add Ball</button>
+        <button class="btn btn-reset" id="resetBtn">Reset</button>
+    </div>
+
+    <script>
+        'use strict';
+
+        // Configuration
+        const CONFIG = {
+            friction: 0.99,
+            wallBounce: 1.0,  // Perfect elastic wall bounces
+            ballMinSize: 25,
+            ballMaxSize: 40,
+            fragmentMinSize: 4,
+            fragmentMaxSize: 12,
+            fragmentCount: 7,
+            spawnMargin: 60,
+            dragSensitivity: 0.3,
+            doubleTapTime: 300,
+            holdTimeMs: 300,
+            dragThreshold: 10
+        };
+
+        const COLORS = ['#ff69b4', '#ff1493', '#ffc0cb', '#ffb6c1', '#ff91a4', '#ffa0c9', '#ff8fa3', '#ff6b9d'];
+
+        // Audio System
+        class Audio {
+            constructor() {
+                this.context = null;
+            }
+
+            init() {
+                if (!this.context) {
+                    this.context = new (window.AudioContext || window.webkitAudioContext)();
+                }
+            }
+
+            play(type) {
+                if (!this.context) return;
+
+                const osc = this.context.createOscillator();
+                const gain = this.context.createGain();
+                const now = this.context.currentTime;
+
+                osc.connect(gain);
+                gain.connect(this.context.destination);
+
+                if (type === 'add') {
+                    osc.frequency.setValueAtTime(523, now);
+                    osc.frequency.setValueAtTime(659, now + 0.1);
+                    gain.gain.setValueAtTime(0.1, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                    osc.start(now);
+                    osc.stop(now + 0.3);
+                } else if (type === 'explode') {
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(800, now);
+                    osc.frequency.exponentialRampToValueAtTime(100, now + 0.5);
+                    gain.gain.setValueAtTime(0.2, now);
+                    gain.gain.exponentialRampToValueAtTime(0.01, now + 0.5);
+                    osc.start(now);
+                    osc.stop(now + 0.5);
+                }
+            }
+        }
+
+        // Ball Class
+        class Ball {
+            constructor(x, y, radius = null) {
+                this.x = x;
+                this.y = y;
+                this.vx = 0;
+                this.vy = 0;
+                this.radius = radius || (CONFIG.ballMinSize + Math.random() * (CONFIG.ballMaxSize - CONFIG.ballMinSize));
+                this.color = COLORS[Math.floor(Math.random() * COLORS.length)];
+                this.mass = this.radius; // Mass proportional to radius
+            }
+
+            update(canvasWidth, canvasHeight) {
+                // NO GRAVITY - only apply existing velocity and friction
+                this.x += this.vx;
+                this.y += this.vy;
+
+                // Apply friction (gradual slowdown)
+                this.vx *= CONFIG.friction;
+                this.vy *= CONFIG.friction;
+
+                // Perfect elastic wall bounces
+                if (this.x <= this.radius || this.x >= canvasWidth - this.radius) {
+                    this.vx *= -CONFIG.wallBounce;
+                    this.x = Math.max(this.radius, Math.min(canvasWidth - this.radius, this.x));
+                }
+
+                if (this.y <= this.radius || this.y >= canvasHeight - this.radius) {
+                    this.vy *= -CONFIG.wallBounce;
+                    this.y = Math.max(this.radius, Math.min(canvasHeight - this.radius, this.y));
+                }
+            }
+
+            render(ctx, glowIntensity = 0) {
+                // Glow effect for explosion buildup
+                if (glowIntensity > 0) {
+                    ctx.shadowColor = '#ff1493';
+                    ctx.shadowBlur = (this.radius + glowIntensity * 20) * glowIntensity * 0.8;
+                    ctx.shadowOffsetX = 0;
+                    ctx.shadowOffsetY = 0;
+                }
+
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+
+                ctx.shadowBlur = 0; // Reset shadow
+
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Glow ring for explosion buildup
+                if (glowIntensity > 0) {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.radius + glowIntensity * 10, 0, Math.PI * 2);
+                    ctx.strokeStyle = `rgba(255, 20, 147, ${glowIntensity * 0.6})`;
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                }
+            }
+
+            explode() {
+                const fragments = [];
+                for (let i = 0; i < CONFIG.fragmentCount; i++) {
+                    const angle = (Math.PI * 2 * i) / CONFIG.fragmentCount + (Math.random() - 0.5) * 0.8;
+                    const speed = 3 + Math.random() * 8;
+                    const radius = CONFIG.fragmentMinSize + Math.random() * (CONFIG.fragmentMaxSize - CONFIG.fragmentMinSize);
+                    
+                    fragments.push(new Ball(
+                        this.x + Math.cos(angle) * (this.radius * 0.4),
+                        this.y + Math.sin(angle) * (this.radius * 0.4),
+                        radius
+                    ));
+                    
+                    // Give fragments initial velocity
+                    const fragment = fragments[fragments.length - 1];
+                    fragment.vx = Math.cos(angle) * speed;
+                    fragment.vy = Math.sin(angle) * speed - Math.random() * 3;
+                }
+                return fragments;
+            }
+
+            contains(px, py) {
+                const dx = px - this.x;
+                const dy = py - this.y;
+                return dx * dx + dy * dy <= this.radius * this.radius;
+            }
+        }
+
+        // Input Handler
+        class Input {
+            constructor(canvas, game) {
+                this.canvas = canvas;
+                this.game = game;
+                this.draggedBall = null;
+                this.lastDragPos = { x: 0, y: 0 };
+                this.startDragPos = { x: 0, y: 0 };
+                this.lastTouchTime = 0;
+                this.holdTimer = null;
+                this.holdStartTime = null;
+                this.isDragging = false;
+
+                this.setupEvents();
+            }
+
+            setupEvents() {
+                // Touch events
+                this.canvas.addEventListener('touchstart', (e) => this.handleStart(e), { passive: false });
+                this.canvas.addEventListener('touchmove', (e) => this.handleMove(e), { passive: false });
+                this.canvas.addEventListener('touchend', (e) => this.handleEnd(e), { passive: false });
+
+                // Mouse events
+                this.canvas.addEventListener('mousedown', (e) => this.handleStart(e));
+                this.canvas.addEventListener('mousemove', (e) => this.handleMove(e));
+                this.canvas.addEventListener('mouseup', (e) => this.handleEnd(e));
+                this.canvas.addEventListener('mouseleave', (e) => this.handleEnd(e));
+            }
+
+            getPos(event) {
+                const rect = this.canvas.getBoundingClientRect();
+                const clientX = event.clientX || (event.touches?.[0]?.clientX);
+                const clientY = event.clientY || (event.touches?.[0]?.clientY);
+                return { x: clientX - rect.left, y: clientY - rect.top };
+            }
+
+            findBall(x, y) {
+                return [...this.game.balls].reverse().find(ball => ball.contains(x, y));
+            }
+
+            handleStart(event) {
+                event.preventDefault();
+                this.game.audio.init();
+
+                const pos = this.getPos(event);
+
+                // Check for double tap to add ball
+                const currentTime = Date.now();
+                if (currentTime - this.lastTouchTime < CONFIG.doubleTapTime) {
+                    this.game.addBallAt(pos.x, pos.y);
+                    return;
+                }
+                this.lastTouchTime = currentTime;
+
+                // Find ball to interact with
+                const ball = this.findBall(pos.x, pos.y);
+                if (ball) {
+                    this.draggedBall = ball;
+                    this.lastDragPos = pos;
+                    this.startDragPos = pos;
+                    this.isDragging = false;
+                    this.holdStartTime = Date.now();
+                    
+                    // Stop the ball's current movement
+                    ball.vx = 0;
+                    ball.vy = 0;
+
+                    // Start hold timer for explosion
+                    this.holdTimer = setTimeout(() => {
+                        if (!this.isDragging) {
+                            this.explodeBall();
+                        }
+                    }, CONFIG.holdTimeMs);
+                }
+            }
+
+            handleMove(event) {
+                if (!this.draggedBall) return;
+                event.preventDefault();
+
+                const pos = this.getPos(event);
+
+                // Check if we've moved enough to start dragging
+                const dragDistance = Math.sqrt(
+                    Math.pow(pos.x - this.startDragPos.x, 2) + 
+                    Math.pow(pos.y - this.startDragPos.y, 2)
+                );
+
+                if (dragDistance > CONFIG.dragThreshold) {
+                    this.isDragging = true;
+                    this.clearHoldTimer();
+                    
+                    // Calculate velocity from drag movement
+                    this.draggedBall.vx = (pos.x - this.lastDragPos.x) * CONFIG.dragSensitivity;
+                    this.draggedBall.vy = (pos.y - this.lastDragPos.y) * CONFIG.dragSensitivity;
+
+                    // Move ball to current position
+                    this.draggedBall.x = pos.x;
+                    this.draggedBall.y = pos.y;
+                }
+
+                this.lastDragPos = pos;
+            }
+
+            handleEnd(event) {
+                this.clearHoldTimer();
+                // Ball keeps the velocity from the last drag movement
+                this.draggedBall = null;
+                this.isDragging = false;
+                this.holdStartTime = null;
+            }
+
+            explodeBall() {
+                const ball = this.draggedBall;
+                const fragments = ball.explode();
+                const ballIndex = this.game.balls.indexOf(ball);
+                
+                this.game.balls.splice(ballIndex, 1);
+                this.game.balls.push(...fragments);
+                
+                // Add a new ball in a random location to keep the game going
+                this.game.addBall();
+                
+                this.game.audio.play('explode');
+                
+                this.clearHoldTimer();
+                this.draggedBall = null;
+                this.isDragging = false;
+                this.holdStartTime = null;
+            }
+
+            getHoldProgress() {
+                if (!this.holdStartTime || this.isDragging) return 0;
+                const elapsed = Date.now() - this.holdStartTime;
+                return Math.min(elapsed / CONFIG.holdTimeMs, 1);
+            }
+
+            getCurrentTarget() {
+                return this.isDragging ? null : this.draggedBall;
+            }
+
+            clearHoldTimer() {
+                if (this.holdTimer) {
+                    clearTimeout(this.holdTimer);
+                    this.holdTimer = null;
+                }
+            }
+        }
+
+        // Main Game
+        class Game {
+            constructor() {
+                this.canvas = document.getElementById('gameCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.audio = new Audio();
+                this.balls = [];
+                this.input = new Input(this.canvas, this);
+
+                this.init();
+            }
+
+            init() {
+                this.resize();
+                window.addEventListener('resize', () => this.resize());
+
+                document.getElementById('addBtn').onclick = () => this.addBall();
+                document.getElementById('resetBtn').onclick = () => this.reset();
+
+                // Start with a couple of balls
+                this.addBall();
+                this.addBall();
+                this.loop();
+            }
+
+            resize() {
+                const container = document.querySelector('.canvas-container');
+                this.canvas.width = container.clientWidth;
+                this.canvas.height = container.clientHeight;
+            }
+
+            addBall() {
+                this.audio.init();
+                const margin = CONFIG.spawnMargin;
+                const x = margin + Math.random() * (this.canvas.width - margin * 2);
+                const y = margin + Math.random() * (this.canvas.height - margin * 2);
+                this.balls.push(new Ball(x, y));
+                this.audio.play('add');
+            }
+
+            addBallAt(x, y) {
+                this.balls.push(new Ball(x, y));
+                this.audio.play('add');
+            }
+
+            reset() {
+                this.balls = [];
+            }
+
+            checkCollisions() {
+                for (let i = 0; i < this.balls.length; i++) {
+                    for (let j = i + 1; j < this.balls.length; j++) {
+                        this.handleCollision(this.balls[i], this.balls[j]);
+                    }
+                }
+            }
+
+            handleCollision(ball1, ball2) {
+                const dx = ball2.x - ball1.x;
+                const dy = ball2.y - ball1.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+                const minDistance = ball1.radius + ball2.radius;
+
+                if (distance < minDistance) {
+                    // 1. Separate overlapping balls
+                    const overlap = minDistance - distance;
+                    const nx = dx / distance; // Normal vector
+                    const ny = dy / distance;
+                    const separateX = nx * overlap * 0.5;
+                    const separateY = ny * overlap * 0.5;
+
+                    ball1.x -= separateX;
+                    ball1.y -= separateY;
+                    ball2.x += separateX;
+                    ball2.y += separateY;
+
+                    // 2. Elastic collision response
+                    const dvx = ball2.vx - ball1.vx;
+                    const dvy = ball2.vy - ball1.vy;
+                    const dvn = dvx * nx + dvy * ny; // Relative velocity along normal
+
+                    if (dvn > 0) return; // Already separating
+
+                    // Perfect elastic collision - conserve momentum and energy
+                    const totalMass = ball1.mass + ball2.mass;
+                    const impulse = 2 * dvn / totalMass;
+
+                    // Apply impulse (no damping - full energy conservation)
+                    ball1.vx += impulse * ball2.mass * nx;
+                    ball1.vy += impulse * ball2.mass * ny;
+                    ball2.vx -= impulse * ball1.mass * nx;
+                    ball2.vy -= impulse * ball1.mass * ny;
+                }
+            }
+
+            update() {
+                // Handle elastic collisions
+                this.checkCollisions();
+                
+                // Update all balls (no gravity, just momentum and friction)
+                this.balls.forEach(ball => ball.update(this.canvas.width, this.canvas.height));
+            }
+
+            render() {
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+
+                const heldBall = this.input.getCurrentTarget();
+                const holdProgress = this.input.getHoldProgress();
+
+                this.balls.forEach(ball => {
+                    const glow = ball === heldBall ? holdProgress : 0;
+                    ball.render(this.ctx, glow);
+                });
+            }
+
+            loop() {
+                this.update();
+                this.render();
+                requestAnimationFrame(() => this.loop());
+            }
+        }
+
+        // Start Game
+        new Game();
+    </script>
+</body>
+</html>
